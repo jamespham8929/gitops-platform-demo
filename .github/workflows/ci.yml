@@ -256,22 +256,41 @@ jobs:
     permissions:
       contents: write
     steps:
+      # main can move while the image builds, so start from its newest commit,
+      # with the history that tells which of two builds is newer.
       - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
       - name: Update image tag in staging values
         env:
           IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
         run: |
-          sed -i -E "s/^([[:space:]]+)tag:.*/\1tag: \"${IMAGE_TAG}\"/" \
-            charts/sample-service/values-staging.yaml
+          file=charts/sample-service/values-staging.yaml
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add charts/sample-service/values-staging.yaml
-          if git diff --cached --quiet; then
-            echo "staging already runs ${IMAGE_TAG}"
-            exit 0
-          fi
-          git commit -m "chore: update staging image tag to ${IMAGE_TAG}"
-          git push
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            # Two pushes close together build at the same time, and the older
+            # build can finish last. It must not move staging back.
+            current=$(sed -nE 's/^[[:space:]]+tag:[[:space:]]*"?([^"]*)"?.*/\1/p' "$file" | head -1)
+            if [[ "$current" =~ ^[0-9a-f]{7,40}$ ]] &&
+              git merge-base --is-ancestor "$GITHUB_SHA" "$current" 2> /dev/null; then
+              echo "staging already runs ${current}, which includes ${IMAGE_TAG}"
+              exit 0
+            fi
+            sed -i -E "s/^([[:space:]]+)tag:.*/\1tag: \"${IMAGE_TAG}\"/" "$file"
+            git add "$file"
+            git commit --quiet -m "chore: update staging image tag to ${IMAGE_TAG}"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "main moved during the update (attempt ${attempt}), trying again"
+            sleep "$attempt"
+          done
+          echo "::error::could not push the staging tag after 5 attempts"
+          exit 1
 
   sign-image:
     name: Sign image with cosign
