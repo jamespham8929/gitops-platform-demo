@@ -3,7 +3,7 @@
 
 image:
   # Updated automatically by .github/workflows/ci.yml after a successful build.
-  tag: "f05735e"
+  tag: "21417e6"
 
 replicaCount: 2
 
